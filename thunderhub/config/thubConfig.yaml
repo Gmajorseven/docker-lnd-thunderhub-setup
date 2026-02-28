@@ -1,0 +1,16 @@
+masterPassword: 'CHANGE_THIS_MASTER_PASSWORD'
+
+accounts:
+  - name: 'My Lightning Node'
+    # LND gRPC endpoint (container name:port)
+    serverUrl: 'lnd:10009'
+    # Path to macaroon file (mounted as a volume)
+    macaroonPath: '/lnd/data/chain/bitcoin/testnet4/admin.macaroon'
+    # Path to TLS certificate (mounted as a volume)
+    certificatePath: '/lnd/tls.cert'
+
+  # Add more accounts here if running multiple LND nodes:
+  # - name: 'Second Node'
+  #   serverUrl: 'lnd2:10009'
+  #   macaroonPath: '/lnd2/data/chain/bitcoin/testnet4/admin.macaroon'
+  #   certificatePath: '/lnd2/tls.cert'

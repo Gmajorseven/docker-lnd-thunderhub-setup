@@ -1,0 +1,158 @@
+version: '3.9'
+
+# =============================================================================
+# Bitcoin Core + LND + ThunderHub — Docker Compose Stack
+# =============================================================================
+
+networks:
+  ln_network:
+    driver: bridge
+    name: ln_network
+
+volumes:
+  bitcoin_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${PWD}/data/bitcoin
+  lnd_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${PWD}/data/lnd
+
+services:
+
+  # ---------------------------------------------------------------------------
+  # Bitcoin Core
+  # ---------------------------------------------------------------------------
+  bitcoin:
+    build:
+      context: ./bitcoin
+      dockerfile: Dockerfile
+      args:
+        BITCOIN_VERSION: ${BITCOIN_VERSION:-27.0}
+    image: bitcoin-core:${BITCOIN_VERSION:-27.0}
+    container_name: bitcoin
+    restart: unless-stopped
+    networks:
+      - ln_network
+    ports:
+      - "48333:48333" # P2P testnet4
+      - "48332:48332" # RPC testnet4
+      - "28332:28332"  # ZMQ rawblock
+      - "28333:28333"  # ZMQ rawtx
+    volumes:
+      - bitcoin_data:/home/bitcoin/.bitcoin
+      - ./bitcoin/config/bitcoin.conf:/home/bitcoin/.bitcoin/bitcoin.conf:ro
+    environment:
+      - BITCOIN_DATA=/home/bitcoin/.bitcoin
+    command: >
+      bitcoind
+      -testnet4
+      -conf=/home/bitcoin/.bitcoin/bitcoin.conf
+      -datadir=/home/bitcoin/.bitcoin
+      -rpcuser=${BITCOIN_RPC_USER:-bitcoinrpc}
+      -rpcpassword=${BITCOIN_RPC_PASSWORD:-CHANGE_THIS_STRONG_PASSWORD}
+    healthcheck:
+      test: ["CMD", "bitcoin-cli",
+             "-testnet4",
+             "-rpcuser=${BITCOIN_RPC_USER:-bitcoinrpc}",
+             "-rpcpassword=${BITCOIN_RPC_PASSWORD:-CHANGE_THIS_STRONG_PASSWORD}",
+             "-rpcconnect=127.0.0.1",
+             "getblockchaininfo"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ---------------------------------------------------------------------------
+  # LND (Lightning Network Daemon)
+  # ---------------------------------------------------------------------------
+  lnd:
+    build:
+      context: ./lnd
+      dockerfile: Dockerfile
+      args:
+        LND_VERSION: ${LND_VERSION:-v0.18.3-beta}
+    image: lnd:${LND_VERSION:-v0.18.3-beta}
+    container_name: lnd
+    restart: unless-stopped
+    depends_on:
+      bitcoin:
+        condition: service_healthy
+    networks:
+      - ln_network
+    ports:
+      - "9735:9735"   # P2P Lightning
+      - "10009:10009" # gRPC
+      - "8080:8080"   # REST
+    volumes:
+      - lnd_data:/home/lnd/.lnd
+      - ./lnd/config/lnd.conf:/home/lnd/.lnd/lnd.conf:ro
+    environment:
+      - LND_DATA=/home/lnd/.lnd
+    command: >
+      lnd
+      --configfile=/home/lnd/.lnd/lnd.conf
+      --alias=${LND_ALIAS:-MyLightningNode}
+      --color=${LND_COLOR:-#FF9900}
+      --bitcoind.rpcuser=${BITCOIN_RPC_USER:-bitcoinrpc}
+      --bitcoind.rpcpass=${BITCOIN_RPC_PASSWORD:-CHANGE_THIS_STRONG_PASSWORD}
+    healthcheck:
+      test: ["CMD", "lncli",
+             "--network=${BITCOIN_NETWORK:-testnet4}",
+             "--rpcserver=localhost:10009",
+             "--tlscertpath=/home/lnd/.lnd/tls.cert",
+             "--macaroonpath=/home/lnd/.lnd/data/chain/bitcoin/${BITCOIN_NETWORK:-testnet4}/admin.macaroon",
+             "getinfo"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ---------------------------------------------------------------------------
+  # ThunderHub (Lightning Node Manager UI)
+  # ---------------------------------------------------------------------------
+  thunderhub:
+    build:
+      context: ./thunderhub
+      dockerfile: Dockerfile
+      args:
+        THUNDERHUB_VERSION: ${THUNDERHUB_VERSION:-v0.13.31}
+    image: thunderhub:${THUNDERHUB_VERSION:-v0.13.31}
+    container_name: thunderhub
+    restart: unless-stopped
+    depends_on:
+      lnd:
+        condition: service_healthy
+    networks:
+      - ln_network
+    ports:
+      - "${THUNDERHUB_PORT:-3000}:3000"
+    volumes:
+      # Mount LND data dir so ThunderHub can read macaroon and TLS cert
+      - lnd_data:/lnd:ro
+      - ./thunderhub/config/thubConfig.yaml:/app/thubConfig.yaml:ro
+    environment:
+      - ACCOUNT_CONFIG_PATH=/app/thubConfig.yaml
+      - NODE_ENV=production
+      - NEXTAUTH_URL=http://localhost:${THUNDERHUB_PORT:-3000}
+      - NEXTAUTH_SECRET=${THUNDERHUB_MASTER_PASSWORD:-CHANGE_THIS_MASTER_PASSWORD}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
